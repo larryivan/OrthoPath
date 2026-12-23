@@ -31,28 +31,18 @@ impl Default for WitnessParams {
     }
 }
 
-/// Precompute global root depth `d_root(ga, gb)` for every local species pair in O(ns^2 * total_sp).
+/// Precompute robust global root depth `d_root(ga, gb)` for every local species pair in O(ns^2 * total_sp log total_sp).
 fn precompute_root_depth(local_spp: &[SpeciesId], sp_dist: &SpeciesDistanceMatrix) -> Vec<f32> {
     let ns = local_spp.len();
-    let total_sp = sp_dist.num_species;
     let mut root_depth = vec![0.0f32; ns * ns];
+    let mut scratch = Vec::with_capacity(sp_dist.num_species.saturating_sub(2));
     for a in 0..ns {
         let ga = local_spp[a];
         for b in a..ns {
             let gb = local_spp[b];
-            let mut mx = 0.0f32;
-            for c in 0..total_sp {
-                let gc = c as SpeciesId;
-                if gc == ga || gc == gb {
-                    continue;
-                }
-                let d = sp_dist.get(ga, gc).min(sp_dist.get(gb, gc));
-                if d > mx {
-                    mx = d;
-                }
-            }
-            root_depth[a * ns + b] = mx;
-            root_depth[b * ns + a] = mx;
+            let d = sp_dist.robust_root_depth_into(ga, gb, &mut scratch);
+            root_depth[a * ns + b] = d;
+            root_depth[b * ns + a] = d;
         }
     }
     root_depth
@@ -339,7 +329,7 @@ pub fn reweight_edges(
         })
         .collect();
 
-    let d_max = sp_dist.dist.iter().copied().fold(0.0f32, f32::max);
+    let d_max = sp_dist.robust_span();
     let root_depth = if params.root_floor > 0.0 {
         precompute_root_depth(&local_spp, sp_dist)
     } else {

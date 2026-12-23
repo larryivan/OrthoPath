@@ -137,6 +137,23 @@ pub struct AlignedEdge {
     pub cov_v: f32,
 }
 
+/// Linear-interpolated quantile in `[0.0, 1.0]` over a mutable slice.
+pub(crate) fn quantile_linear(vals: &mut [f32], q: f32) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_unstable_by(|a, b| a.total_cmp(b));
+    let n = vals.len();
+    if n == 1 {
+        return vals[0];
+    }
+    let idx = q.clamp(0.0, 1.0) * (n - 1) as f32;
+    let lo = idx.floor() as usize;
+    let hi = (lo + 1).min(n - 1);
+    let frac = idx - lo as f32;
+    vals[lo] * (1.0 - frac) + vals[hi] * frac
+}
+
 /// Self-induced evolutionary distance matrix derived from species-pair RBH medians.
 #[derive(Debug, Clone)]
 pub struct SpeciesDistanceMatrix {
@@ -148,12 +165,76 @@ pub struct SpeciesDistanceMatrix {
 }
 
 impl SpeciesDistanceMatrix {
+    /// Upper quantile used for species-level robust global scales (immune to distant outlier species).
+    pub const ROBUST_SCALE_QUANTILE: f32 = 0.85;
+
     #[inline]
     pub fn get(&self, a: SpeciesId, b: SpeciesId) -> f32 {
         if a == b {
             return 0.0;
         }
         self.dist[a as usize * self.num_species + b as usize]
+    }
+
+    /// Species-level row-then-column 85th-percentile evolutionary span.
+    ///
+    /// Taking `Q_0.85` within each species row first and then `Q_0.85` across species prevents
+    /// a single distant outgroup (which occupies `N - 1` entries in the upper triangle) from
+    /// inflating the global scale while closely matching `max(D)` on balanced taxon sets.
+    pub fn robust_span(&self) -> f32 {
+        let n = self.num_species;
+        if n <= 1 {
+            return 0.0;
+        }
+        let mut row = Vec::with_capacity(n - 1);
+        let mut radii = Vec::with_capacity(n);
+        for a in 0..n {
+            row.clear();
+            for b in 0..n {
+                if a == b {
+                    continue;
+                }
+                let d = self.get(a as SpeciesId, b as SpeciesId);
+                if d.is_finite() && d > 0.0 {
+                    row.push(d);
+                }
+            }
+            if !row.is_empty() {
+                radii.push(quantile_linear(&mut row, Self::ROBUST_SCALE_QUANTILE));
+            }
+        }
+        quantile_linear(&mut radii, Self::ROBUST_SCALE_QUANTILE)
+    }
+
+    /// Robust outgroup root depth `d_root(a, b) = Q_0.85({min(d(a, c), d(b, c)) : c != a, b})`.
+    pub fn robust_root_depth(&self, a: SpeciesId, b: SpeciesId) -> f32 {
+        let mut buf = Vec::with_capacity(self.num_species.saturating_sub(2));
+        self.robust_root_depth_into(a, b, &mut buf)
+    }
+
+    /// Allocation-reusing variant of [`Self::robust_root_depth`].
+    pub(crate) fn robust_root_depth_into(
+        &self,
+        a: SpeciesId,
+        b: SpeciesId,
+        depths: &mut Vec<f32>,
+    ) -> f32 {
+        let n = self.num_species;
+        if n <= 2 {
+            return 0.0;
+        }
+        depths.clear();
+        for c in 0..n {
+            let gc = c as SpeciesId;
+            if gc == a || gc == b {
+                continue;
+            }
+            let d = self.get(a, gc).min(self.get(b, gc));
+            if d.is_finite() {
+                depths.push(d);
+            }
+        }
+        quantile_linear(depths, Self::ROBUST_SCALE_QUANTILE)
     }
 }
 
@@ -316,4 +397,32 @@ pub struct InferenceResult {
     pub pairs: Vec<OrthologPair>,
     pub num_aligned_edges: usize,
     pub num_components: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn robust_span_and_root_depth_resist_distant_outlier_species() {
+        // 12 ingroup species at pairwise distance 1.0, plus 1 ultra-distant outgroup at 3.0.
+        let n = 13;
+        let mut dist = vec![0.0f32; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                if i == j {
+                    continue;
+                }
+                dist[i * n + j] = if i == n - 1 || j == n - 1 { 3.0 } else { 1.0 };
+            }
+        }
+        let mat = SpeciesDistanceMatrix {
+            num_species: n,
+            dist,
+            rbh_medians: vec![0.0; n * n],
+        };
+        // Neither robust_span nor ingroup robust_root_depth should be pulled toward 3.0.
+        assert!((mat.robust_span() - 1.0).abs() < 1e-5);
+        assert!((mat.robust_root_depth(0, 1) - 1.0).abs() < 1e-5);
+    }
 }

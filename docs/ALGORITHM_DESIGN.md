@@ -268,13 +268,13 @@ flowchart TD
 记录 $d_O = \min(d(A, O), d(B, O))$，令 $d_{\text{same}} = \max_O d_O$（无外群时为 `-1.0`）。
 
 #### (3) 软根深下界与同深度对等外群覆盖（`witness.rs:254-284`）
-- **全局根深**：在**全部全局物种**（含当前分量缺失的物种）上预计算 $d_{\text{root}}(A, B) = \max_{C \notin \{A, B\}} \min(d(A, C), d(B, C))$（`witness.rs:36-60`）。
+- **稳健全局根深**：在**全部全局物种**（含当前分量缺失的物种）上预计算线性插值 85 百分位根深 $d_{\text{root}}(A, B) = Q_{0.85}\!\big(\{\min(d(A, C), d(B, C)) : C \notin \{A, B\}\}\big)$（`types.rs::robust_root_depth`、`witness.rs:35-48`），防止单个/少数极远外群物种拉爆软根深下界。
 - **软根深下界**（`root_floor = 0.75`, `shallow_scale = 0.15`）：若所有见证均位于浅层亚支（$\max_{C \in W} d_C < 0.75 \cdot d_{\text{root}}(A, B)$），则将衰减率从 $\lambda = 3.0$ 柔和降至 $\lambda_{\text{eff}} = 0.15 \times 3.0 = 0.45$（保护深层外群恰好丢失时的支系特有 WGD）。
 - **同深度对等外群覆盖**：若 $d_{\text{same}} > 0$，设 $\text{cutoff} = 0.75 \cdot d_{\text{same}}$；统计深度 $\ge \text{cutoff}$ 的见证物种数 $n_{\text{wit}}$ 与单拷贝外群数 $n_{\text{out}}$。当 $n_{\text{wit}} > 0$ 且 $n_{\text{wit}} \ge n_{\text{out}}$ 时触发 `peer_override = true`，防止**单个外群发生次生旁系丢失**（伪单拷贝）一票否决真正的根前复制。
 - **有效见证集**：若 `--strict-pairwise` 或 `peer_override`，保留全部 $W_{\text{act}} = W$；否则仅保留严格深于外群的见证 $W_{\text{act}} = \{ C \in W : d_C > d_{\text{same}} \}$。
 
 #### (4) Leinster-Cobbold 有效支系数与指数衰减（`witness.rs:64-84, 290-291`）
-设全局物种距离直径 $d_{\max} = \max_{X, Y} d(X, Y)$，核尺度 $\sigma = \max(0.5 \cdot d_{\max}, 10^{-6})$。计算 Leinster-Cobbold (2012) 相似度敏感物种丰富度（Hill 数阶 $q = 0$，等权分布下的 $^0 D^Z$）：
+设物种级行列双重稳健演化跨度 $d_{\text{scale}} = Q_{0.85}\!\big(\{Q_{0.85}(\{d(A, B) : B \neq A\}) : A \in S\}\big)$（`types.rs::robust_span`，免疫单个/少数远缘外群造成的行列结构化离群膨胀），核尺度 $\sigma = \max(0.5 \cdot d_{\text{scale}}, 10^{-6})$。计算 Leinster-Cobbold (2012) 相似度敏感物种丰富度（Hill 数阶 $q = 0$，等权分布下的 $^0 D^Z$）：
 
 $$N_{\text{eff}}(W_{\text{act}}) = \sum_{i \in W_{\text{act}}} \frac{1}{\sum_{j \in W_{\text{act}}} \exp\!\left(-d(i, j) / \sigma\right)}, \qquad \tilde{w}_{uv} = w_{uv} \cdot \exp\!\left(-\lambda_{\text{eff}} \cdot N_{\text{eff}}(W_{\text{act}})\right)$$
 
@@ -342,7 +342,7 @@ $$\text{score}(v, P) = \left(\max_{u \in P} \tilde{w}_{vu}\right) \cdot \sqrt{\f
 - **跨簇合并评分**：对存在 $k_{AB} > 0$ 条正 Witness 边的簇对 $(A, B)$：
   $$\bar{w}_{AB} = \frac{1}{k_{AB}} \sum_{\substack{u \in A, v \in B \\ \tilde{w}_{uv} > 0}} \tilde{w}_{uv}, \qquad \phi_{AB} = \frac{k_{AB}}{|A| \cdot |B|}, \qquad S(A, B) = \bar{w}_{AB}\sqrt{\phi_{AB}}$$
   参考内聚度取几何均值 $r_{AB} = \sqrt{c(A) c(B)}$（若为 0 则回退 `0.5`），相对内聚比为 $q(A, B) = S(A, B) / r_{AB}$。
-- **相对复制深度代理 $\rho(A, B)$**：设全局根跨度 $R = d_{\max}$：
+- **相对复制深度代理 $\rho(A, B)$**：设稳健全局根跨度 $R = d_{\text{scale}}$（`distances.robust_span()`）：
   $$\rho(A, B) = \begin{cases} \operatorname{clamp}\!\left(\dfrac{\min(\text{span}(A), \text{span}(B))}{R},\; 0,\; 1\right), & R > 0 \text{ 且 } \text{sp}(A) \cap \text{sp}(B) \neq \emptyset \\ 0, & \text{否则} \end{cases}$$
 - **对数距离合并预算**（默认 $\theta_0 = \text{min\_ratio} = 0.14$，$p = \text{depth\_pow} = 4.0$）：
   $$\theta(\rho) = \theta_0^{\frac{1}{1 + \rho^p}} \iff -\ln \theta(\rho) = \frac{-\ln \theta_0}{1 + \rho^p}$$

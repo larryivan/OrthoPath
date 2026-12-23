@@ -322,7 +322,7 @@ fn merge_clusters(
     distances: &SpeciesDistanceMatrix,
     params: &MergeParams,
 ) {
-    let root_span = distances.dist.iter().copied().fold(0.0f32, f32::max);
+    let root_span = distances.robust_span();
     let mut heap = BinaryHeap::new();
     let enqueue = |heap: &mut BinaryHeap<_>, clusters: &[Cluster], i: usize, j: usize, link| {
         let (a, b) = (i.min(j), i.max(j));
